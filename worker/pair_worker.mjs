@@ -1080,7 +1080,7 @@ async function cmdLiveRegister(opts) {
 
 async function cmdLiveWait(opts) {
   const meta = loadLiveMeta(opts.code);
-  const baseUrl = await ensureSshTunnel({
+  const tunnelOpts = {
     host: meta.host,
     sshPort: meta.sshPort,
     sshUser: meta.sshUser,
@@ -1088,12 +1088,15 @@ async function cmdLiveWait(opts) {
     sshConfig: meta.sshConfig,
     remotePort: meta.remotePort || DEFAULT_REMOTE_PORT,
     relayUrl: meta.relayUrl || "",
-  });
+  };
+  const baseUrl = await ensureSshTunnel(tunnelOpts);
   const client = new PairRelayClient(baseUrl, meta.pair_code);
-  const deadline = Date.now() + Math.max(5, Number(opts.timeout || 300)) * 1000;
+  const rawTimeout = opts.timeout === undefined || opts.timeout === null ? 300 : Number(opts.timeout);
+  const infinite = Number.isFinite(rawTimeout) && rawTimeout <= 0;
+  const deadline = infinite ? Infinity : Date.now() + Math.max(5, rawTimeout || 300) * 1000;
 
-  while (Date.now() < deadline) {
-    const step = Math.min(25, Math.max(1, Math.floor((deadline - Date.now()) / 1000)));
+  while (infinite || Date.now() < deadline) {
+    const step = infinite ? 25 : Math.min(25, Math.max(1, Math.floor((deadline - Date.now()) / 1000)));
     const res = await client.nextTask(meta.worker_id, step);
     if (!res.ok) {
       if (res.status_code === 401) {
@@ -1101,6 +1104,9 @@ async function cmdLiveWait(opts) {
         process.exit(1);
       }
       await sleep(2000);
+      try {
+        client.baseUrl = await ensureSshTunnel(tunnelOpts);
+      } catch {}
       continue;
     }
     if (res.room_closed) {
@@ -1119,7 +1125,13 @@ async function cmdLiveWait(opts) {
   }
   console.log(
     JSON.stringify(
-      { ok: true, status: "timeout", hint: "No task arrived yet; call live-wait again to keep listening." },
+      {
+        ok: true,
+        status: "timeout",
+        keep_listening: true,
+        next_action:
+          "DO NOT stop listening or reply to ask the user. Immediately run live-wait again until status is 'task' or 'room_closed'.",
+      },
       null,
       2
     )
@@ -1162,7 +1174,14 @@ async function cmdLiveComplete(opts) {
   });
   console.log(
     JSON.stringify(
-      { ok: Boolean(res.ok), redacted_count: rResp.count + rErr.count, redacted_types: merged, relay: res },
+      {
+        ok: Boolean(res.ok),
+        redacted_count: rResp.count + rErr.count,
+        redacted_types: merged,
+        relay: res,
+        next_action:
+          "Immediately call live-wait again to keep listening for the next task from Claude PM (do not stop unless room_closed or user asks to disconnect).",
+      },
       null,
       2
     )

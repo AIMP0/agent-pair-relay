@@ -69,14 +69,14 @@ node $worker live-register `
   --conversation-id "$env:ANTIGRAVITY_CONVERSATION_ID"
 ```
 
-### Step 2: Wait for Next Task (Reactive Background Wait)
-Run `live-wait` with `WaitMsBeforeAsync: 500` (end your turn after launching; the system wakes you automatically when Claude sends a task):
+### Step 2: Wait for Next Task (Reactive Background Wait, Never Stops on Timeout)
+Run `live-wait` with `--timeout 0` (waits indefinitely until a task arrives or the room closes, burning zero idle tokens) and `WaitMsBeforeAsync: 500` (end your turn after launching; the system wakes you automatically when Claude sends a task):
 ```powershell
-node $worker live-wait --code "<PAIR_CODE>" --timeout 300
+node $worker live-wait --code "<PAIR_CODE>" --timeout 0
 ```
 
 ### Step 3: Handle Wakeup Result
-- `"status": "timeout"`: re-run `live-wait` unless the user asked to stop.
+- `"status": "timeout"`: **NEVER stop listening or ask the user** — immediately launch `live-wait --timeout 0` again.
 - `"status": "room_closed"`: run `live-stop --code "<PAIR_CODE>"` and inform the user.
 - `"status": "task"`:
   1. Execute `task.prompt` directly in this live conversation.
@@ -84,7 +84,7 @@ node $worker live-wait --code "<PAIR_CODE>" --timeout 300
      ```powershell
      node $worker live-complete --code "<PAIR_CODE>" --task-id "<TASK_ID>" --status completed --response-file "$env:TEMP\pair_reply_<TASK_ID>.md"
      ```
-  3. Return to Step 2 (`live-wait`).
+  3. **NEVER stop after `live-complete`!** Immediately return to Step 2 (`live-wait --timeout 0`).
 
 ### Disconnecting Cleanly
 ```powershell

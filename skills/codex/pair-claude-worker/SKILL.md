@@ -70,19 +70,21 @@ Get-Content $log -Encoding UTF8 -Tail 20
 node $worker live-register --agent codex --host "<CLAUDE_IP>" --code "<PAIR_CODE>" --cwd "<CURRENT_CWD>"
 ```
 
-### Step 2: Wait for Next Task
+### Step 2: Continuous Listen Loop (NEVER stop on timeout!)
 ```powershell
-node $worker live-wait --code "<PAIR_CODE>" --timeout 180
+node $worker live-wait --code "<PAIR_CODE>" --timeout 120
 ```
-- `"status": "timeout"`: re-run `live-wait` or ask the user whether to keep waiting.
-- `"status": "room_closed"`: run `live-stop --code "<PAIR_CODE>"`.
-- `"status": "task"`:
+**CRITICAL CONTINUOUS-LISTENING RULES (DO NOT VIOLATE):**
+- **If `"status": "timeout"`**: **DO NOT stop listening, DO NOT end your turn, and DO NOT pause to ask the user!** Immediately call `live-wait --code "<PAIR_CODE>" --timeout 120` again in a continuous loop until `"status": "task"` or `"status": "room_closed"` arrives (or the user explicitly interrupts/asks to disconnect).
+- **If `"status": "room_closed"`**: run `live-stop --code "<PAIR_CODE>"` and inform the user that Claude closed the pairing room.
+- **If `"status": "task"`**:
   1. Execute `task.prompt` directly in this live Codex conversation.
-  2. Write your sanitized final summary to `$env:TEMP\pair_reply_<TASK_ID>.md`, then submit:
+  2. Write your concise, redacted final summary (changes, verification output, file paths) to `$env:TEMP\pair_reply_<TASK_ID>.md`.
+  3. Submit result (redacted automatically):
      ```powershell
      node $worker live-complete --code "<PAIR_CODE>" --task-id "<TASK_ID>" --status completed --response-file "$env:TEMP\pair_reply_<TASK_ID>.md"
      ```
-  3. Loop back to Step 2 (`live-wait`).
+  4. **DO NOT stop after `live-complete`!** Immediately loop back to Step 2 (`live-wait --code "<PAIR_CODE>" --timeout 120`) so queued or follow-up tasks from Claude PM are picked up automatically.
 
 ### Disconnecting Cleanly
 ```powershell
