@@ -1,0 +1,7 @@
+{
+  "admin_token": "REPLACE_WITH_64_CHAR_RANDOM_HEX_TOKEN",
+  "public_host": "YOUR_CLAUDE_SERVER_IP",
+  "ssh_port": 22,
+  "ssh_user": "YOUR_SSH_USER",
+  "relay_port": 18790
+}

@@ -1,0 +1,7 @@
+{
+  "host": "YOUR_CLAUDE_SERVER_IP",
+  "sshPort": 22,
+  "sshUser": "YOUR_SSH_USER",
+  "sshKey": "~/.ssh/id_ed25519",
+  "sshConfig": ""
+}

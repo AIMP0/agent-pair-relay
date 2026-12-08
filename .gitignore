@@ -1,0 +1,22 @@
+# Secrets, keys, and runtime state
+.env
+.env.*
+*.pem
+*.key
+*_ed25519*
+*_rsa*
+id_*
+config.json
+state.json
+*.bak
+*.bak-*
+*.log
+
+# Local OS & runtime artifacts
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
