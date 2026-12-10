@@ -1,0 +1,902 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Agent Bus — ROS 拓扑看板</title>
+<style>
+  :root {
+    --bg: #fafafa;
+    --surface: #ffffff;
+    --surface-2: #f4f4f5;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --ink: #09090b;
+    --ink-2: #3f3f46;
+    --muted: #71717a;
+    --accent: #09090b;
+    --accent-fg: #ffffff;
+    --green: #16a34a;
+    --green-bg: #f0fdf4;
+    --amber: #d97706;
+    --amber-bg: #fffbeb;
+    --red: #dc2626;
+    --red-bg: #fef2f2;
+    --mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --radius: 10px;
+    --radius-sm: 6px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--ink);
+    font-family: var(--sans); font-size: 13px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+  .app {
+    display: grid;
+    grid-template-rows: auto auto 1fr;
+    height: 100vh;
+    min-height: 600px;
+  }
+
+  /* Header */
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo-mark {
+    width: 24px; height: 24px; display: inline-grid; place-items: center;
+    background: var(--ink); color: var(--accent-fg);
+    border-radius: 6px; font-weight: 700; font-size: 12px; letter-spacing: -0.02em;
+  }
+  .brand h1 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.015em; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 500;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.online { background: var(--green); }
+  .dot.busy { background: var(--amber); }
+  .dot.halted { background: var(--red); }
+
+  .metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .actions { display: flex; align-items: center; gap: 8px; }
+
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    padding: 6px 12px; border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong); background: var(--surface);
+    color: var(--ink); font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: background 120ms ease, transform 80ms ease, border-color 120ms ease;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-2); border-color: var(--ink); }
+  .btn:active { transform: translateY(0.5px); }
+  .btn.primary { background: var(--ink); color: var(--accent-fg); border-color: var(--ink); }
+  .btn.primary:hover { background: #27272a; }
+  .btn.danger { background: var(--red-bg); color: var(--red); border-color: #fecaca; }
+  .btn.danger:hover { background: #fee2e2; border-color: var(--red); }
+  .btn.success { background: var(--green-bg); color: var(--green); border-color: #bbf7d0; }
+  .btn.success:hover { background: #dcfce7; border-color: var(--green); }
+  .btn[aria-pressed="true"] { background: var(--ink); color: var(--accent-fg); border-color: var(--ink); }
+
+  /* Halt Banner */
+  .halt-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 8px 20px; background: var(--red-bg); color: var(--red);
+    border-bottom: 1px solid #fecaca; font-weight: 500;
+  }
+  .halt-banner.show { display: flex; }
+
+  /* Main Split */
+  main {
+    display: grid;
+    grid-template-columns: minmax(420px, 1.25fr) minmax(360px, 1fr);
+    min-height: 0;
+  }
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; grid-template-rows: minmax(340px, 1fr) minmax(360px, 1fr); }
+  }
+
+  .panel {
+    display: flex; flex-direction: column; min-height: 0;
+    background: var(--surface);
+  }
+  .panel + .panel { border-left: 1px solid var(--border); }
+  @media (max-width: 980px) {
+    .panel + .panel { border-left: none; border-top: 1px solid var(--border); }
+  }
+
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .panel-title { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-2); }
+  .legend { display: flex; align-items: center; gap: 12px; font-size: 11px; color: var(--muted); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .line-sample { width: 18px; height: 0; border-top: 2px solid var(--ink); display: inline-block; }
+  .line-sample.dashed { border-top-style: dashed; border-color: var(--muted); }
+
+  /* Topology Canvas */
+  .graph-wrap {
+    position: relative; flex: 1; min-height: 0; overflow: auto;
+    background:
+      radial-gradient(circle at 1px 1px, #e4e4e7 1px, transparent 0) 0 0 / 20px 20px,
+      var(--bg);
+    padding: 16px;
+  }
+  svg#topoSvg { width: 100%; min-height: 360px; display: block; }
+
+  .node-card { cursor: pointer; }
+  .node-card rect.box {
+    fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.25;
+    rx: 8; ry: 8; transition: stroke 120ms ease, filter 120ms ease;
+  }
+  .node-card:hover rect.box { stroke: var(--ink); }
+  .node-card.selected rect.box { stroke: var(--ink); stroke-width: 2; }
+  .node-card.offline rect.box { fill: #f4f4f5; opacity: 0.72; }
+
+  .topic-card { cursor: pointer; }
+  .topic-card rect.box {
+    fill: var(--surface); stroke: var(--border-strong); stroke-width: 1.25;
+    rx: 18; ry: 18; transition: stroke 120ms ease;
+  }
+  .topic-card:hover rect.box { stroke: var(--ink); }
+  .topic-card.selected rect.box { stroke: var(--ink); stroke-width: 2; fill: #f4f4f5; }
+
+  .edge-path {
+    fill: none; stroke: #a1a1aa; stroke-width: 1.5;
+    transition: stroke 120ms ease, stroke-width 120ms ease, opacity 120ms ease;
+  }
+  .edge-path.buffer { stroke-dasharray: 4 4; stroke: #c4c4cc; }
+  .edge-path.dim { opacity: 0.16; }
+  .edge-path.active { stroke: var(--ink); stroke-width: 2.2; }
+  .edge-path.hot { stroke: var(--green); stroke-width: 2.4; }
+  .edge-label { font-family: var(--mono); font-size: 10px; fill: var(--ink-2); }
+
+  .pulse-dot { fill: var(--green); }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse-dot { display: none; }
+    * { transition: none !important; animation: none !important; }
+  }
+
+  /* Node / Topic Detail Strip */
+  .detail-strip {
+    border-top: 1px solid var(--border);
+    padding: 10px 16px;
+    background: var(--surface);
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 12px; color: var(--ink-2); min-height: 42px;
+  }
+  .detail-strip code { font-family: var(--mono); font-size: 11.5px; background: var(--surface-2); padding: 1px 6px; border-radius: 4px; }
+
+  /* Right Panel: Stream & Composer */
+  .filters {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--bg);
+  }
+  .filters select, .filters input {
+    padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); font-size: 12px;
+  }
+  .filters input { flex: 1; min-width: 120px; }
+
+  .stream {
+    flex: 1; min-height: 0; overflow-y: auto;
+    padding: 12px 16px; display: flex; flex-direction: column; gap: 8px;
+    background: var(--bg);
+  }
+  .empty-state {
+    margin: auto; text-align: center; color: var(--muted); padding: 32px 16px; max-width: 340px;
+  }
+  .msg-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .msg-card.intent-request { border-left: 3px solid var(--ink); }
+  .msg-card.intent-reply { border-left: 3px solid var(--green); }
+  .msg-card.intent-control { border-left: 3px solid var(--red); background: #fffafa; }
+  .msg-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-size: 11px; color: var(--muted); font-family: var(--mono);
+  }
+  .msg-route { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--ink); font-weight: 600; }
+  .pill {
+    display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 4px;
+    font-size: 10.5px; font-weight: 600; font-family: var(--mono);
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--ink-2);
+  }
+  .pill.request { background: var(--ink); color: var(--accent-fg); border-color: var(--ink); }
+  .pill.reply { background: var(--green-bg); color: var(--green); border-color: #bbf7d0; }
+  .pill.control { background: var(--red-bg); color: var(--red); border-color: #fecaca; }
+  .pill.redacted { background: var(--amber-bg); color: var(--amber); border-color: #fde68a; }
+  .msg-body {
+    white-space: pre-wrap; word-break: break-word; font-size: 12.5px; color: var(--ink);
+    max-height: 220px; overflow-y: auto;
+  }
+
+  /* Quick Publish Composer */
+  .composer {
+    border-top: 1px solid var(--border);
+    padding: 10px 16px 12px;
+    background: var(--surface);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .composer-row select, .composer-row input {
+    padding: 5px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); font-size: 12px; font-family: var(--mono);
+  }
+  .composer-row .grow { flex: 1; min-width: 130px; }
+  .composer-input-row { display: flex; gap: 8px; align-items: flex-end; }
+  .composer textarea {
+    flex: 1; resize: none; min-height: 44px; max-height: 110px;
+    padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--bg); font-size: 12.5px;
+  }
+  .composer textarea:focus { background: var(--surface); border-color: var(--ink); outline: none; }
+  .status-line { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; }
+
+  /* Modal */
+  dialog {
+    border: 1px solid var(--border-strong); border-radius: var(--radius);
+    padding: 0; max-width: 440px; width: calc(100% - 32px);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.14); background: var(--surface); color: var(--ink);
+  }
+  dialog::backdrop { background: rgba(9, 9, 11, 0.35); }
+  .modal-head {
+    padding: 14px 16px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; font-weight: 650;
+  }
+  .modal-body { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  .field input, .field textarea {
+    padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--bg); font-size: 12.5px;
+  }
+  .modal-foot {
+    padding: 12px 16px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <span class="logo-mark" aria-hidden="true">AB</span>
+      <div>
+        <h1>Agent Bus 拓扑看板</h1>
+      </div>
+      <span class="tag" id="connBadge"><span class="dot" id="connDot"></span><span id="connText">连接中…</span></span>
+    </div>
+
+    <div class="metrics" aria-label="总线实时统计">
+      <span class="tag" id="statNodes">节点 0/0</span>
+      <span class="tag" id="statTopics">话题 0</span>
+      <span class="tag" id="statSeq">Seq #0</span>
+      <span class="tag" id="statRooms">v2房间 0</span>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="btnNewTopic" type="button">+ 新建话题</button>
+      <button class="btn" id="btnAutoRefresh" type="button" aria-pressed="true">自动刷新 2s</button>
+      <button class="btn" id="btnRefresh" type="button">刷新</button>
+      <button class="btn danger" id="btnHalt" type="button">急停 /sys/halt</button>
+    </div>
+  </header>
+
+  <div class="halt-banner" id="haltBanner" role="alert">
+    <span id="haltBannerText">总线已急停：所有唤醒投递已暂停。</span>
+    <button class="btn success" id="btnResumeBanner" type="button">恢复总线</button>
+  </div>
+
+  <main>
+    <!-- Left: ROS rqt_graph Topology -->
+    <section class="panel" aria-label="ROS 节点与话题拓扑图">
+      <div class="panel-head">
+        <span class="panel-title">Node ↔ Topic 实时拓扑（rqt_graph）</span>
+        <div class="legend">
+          <span class="legend-item"><span class="dot online"></span>在线</span>
+          <span class="legend-item"><span class="dot busy"></span>运行中</span>
+          <span class="legend-item"><span class="line-sample"></span>wake 唤醒</span>
+          <span class="legend-item"><span class="line-sample dashed"></span>buffer 静默</span>
+        </div>
+      </div>
+      <div class="graph-wrap" id="graphWrap">
+        <svg id="topoSvg" role="img" aria-label="Agent 节点与话题订阅连接拓扑图"></svg>
+      </div>
+      <div class="detail-strip" id="detailStrip">
+        <span>点击左侧 <b>Node</b> 或右侧 <b>Topic</b> 可高亮连通路径并过滤右侧消息流。</span>
+        <button class="btn" id="btnClearSelect" type="button" style="display:none;">清除筛选</button>
+      </div>
+    </section>
+
+    <!-- Right: Live Message Stream + Quick Publish -->
+    <section class="panel" aria-label="话题消息流与快捷发布">
+      <div class="panel-head">
+        <span class="panel-title">实时消息流（rostopic echo）</span>
+        <span class="tag" id="streamCount">0 条</span>
+      </div>
+      <div class="filters">
+        <select id="filterTopic" aria-label="按话题筛选">
+          <option value="/**">全部话题 (/**)</option>
+        </select>
+        <select id="filterIntent" aria-label="按类型筛选">
+          <option value="all">全部类型</option>
+          <option value="request">request 请求</option>
+          <option value="reply">reply 回复</option>
+          <option value="notify">notify 通知</option>
+          <option value="event">event 进度</option>
+          <option value="control">control 系统</option>
+        </select>
+        <input id="filterQuery" type="search" placeholder="关键词 / 节点名过滤…" aria-label="关键词过滤" />
+      </div>
+      <div class="stream" id="streamList">
+        <div class="empty-state">暂无消息。在 Claude / Gemini / Codex 中加入话题并发布消息后，这里会实时显示。</div>
+      </div>
+
+      <form class="composer" id="pubForm">
+        <div class="composer-row">
+          <input class="grow" id="pubTopic" list="topicDatalist" placeholder="/dryer/ble" aria-label="发布目标话题" required />
+          <datalist id="topicDatalist"></datalist>
+          <select id="pubTo" aria-label="定向目标节点">
+            <option value="">广播给话题所有订阅者</option>
+          </select>
+          <select id="pubIntent" aria-label="消息类型">
+            <option value="notify">notify（通知）</option>
+            <option value="request">request（派单/提问）</option>
+          </select>
+        </div>
+        <div class="composer-input-row">
+          <textarea id="pubText" rows="2" placeholder="以人工控制台 (/human/dashboard) 身份发布消息…（Ctrl+Enter 发送，自动经本地强制脱敏）" aria-label="消息内容"></textarea>
+          <button class="btn primary" type="submit" id="btnSend">发送</button>
+        </div>
+        <div class="status-line">
+          <span id="composerStatus">单向 SSH 隧道本地直连 · 强制本地脱敏开启</span>
+          <span id="lastUpdate">—</span>
+        </div>
+      </form>
+    </section>
+  </main>
+</div>
+
+<dialog id="topicDialog" aria-labelledby="topicDialogTitle">
+  <form id="topicForm">
+    <div class="modal-head">
+      <span id="topicDialogTitle">新建共享话题</span>
+      <button class="btn" type="button" id="btnCloseDialog" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label for="newTopicName">话题名（如 /dryer/ble）</label>
+        <input id="newTopicName" type="text" placeholder="/project/module" required />
+      </div>
+      <div class="field">
+        <label for="newTopicDesc">话题说明（可选）</label>
+        <input id="newTopicDesc" type="text" placeholder="Claude、Gemini、Codex 协作目标" />
+      </div>
+      <div class="field">
+        <label for="newTopicRetain">滞留简介 / 初始上下文（可选，新加入节点立刻可见）</label>
+        <textarea id="newTopicRetain" rows="3" placeholder="例如：请对齐 GATT Notify 协议与前端解析字段…"></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" id="btnCancelDialog">取消</button>
+      <button class="btn primary" type="submit">创建话题</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+(() => {
+  const state = {
+    snapshot: null,
+    autoRefresh: true,
+    timer: null,
+    selectedType: null, // 'node' | 'topic'
+    selectedId: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "—";
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString("zh-CN", { hour12: false });
+  }
+
+  function agentTag(type) {
+    const t = String(type || "").toLowerCase();
+    if (t === "claude") return "CLAUDE";
+    if (t === "gemini") return "GEMINI";
+    if (t === "codex") return "CODEX";
+    if (t === "human") return "HUMAN";
+    return (t || "NODE").toUpperCase();
+  }
+
+  function topicMatches(pattern, topic) {
+    if (!pattern || !topic) return false;
+    if (pattern === topic) return true;
+    if ((topic.startsWith("/sys/") || topic === "/sys") && !(pattern.startsWith("/sys/") || pattern === "/sys")) {
+      return false;
+    }
+    const p = pattern.split("/").filter(Boolean);
+    const t = topic.split("/").filter(Boolean);
+    const matchAt = (pi, ti) => {
+      while (pi < p.length) {
+        if (p[pi] === "**" || p[pi] === "#") {
+          if (pi === p.length - 1) return true;
+          for (let k = ti; k <= t.length; k++) if (matchAt(pi + 1, k)) return true;
+          return false;
+        }
+        if (ti >= t.length) return false;
+        if (p[pi] === "*" || p[pi] === "+" || p[pi] === t[ti]) { pi++; ti++; }
+        else return false;
+      }
+      return ti === t.length;
+    };
+    return matchAt(0, 0);
+  }
+
+  async function api(path, method = "GET", body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(path, opts);
+    return await resp.json();
+  }
+
+  function renderHeader(snap) {
+    const health = snap.health || {};
+    const info = snap.info || {};
+    const nodes = info.nodes || [];
+    const topics = info.topics || [];
+    const onlineNodes = nodes.filter((n) => n.online).length;
+    const halted = Boolean(info.halted);
+
+    $("connDot").className = "dot " + (halted ? "halted" : "online");
+    $("connText").textContent = halted ? "总线已急停" : `Master v${health.version || 3} 在线`;
+    $("statNodes").textContent = `节点 ${onlineNodes}/${nodes.length}`;
+    $("statTopics").textContent = `话题 ${topics.filter((t) => !t.topic.startsWith("/inbox/")).length}`;
+    $("statSeq").textContent = `Seq #${info.seq || 0}`;
+    $("statRooms").textContent = `v2房间 ${health.active_rooms || 0}`;
+
+    const btnHalt = $("btnHalt");
+    if (halted) {
+      btnHalt.textContent = "恢复总线";
+      btnHalt.className = "btn success";
+      $("haltBanner").classList.add("show");
+      $("haltBannerText").textContent = `总线已急停（${info.halt_reason || "手动触发"}）：所有唤醒投递已暂停。`;
+    } else {
+      btnHalt.textContent = "急停 /sys/halt";
+      btnHalt.className = "btn danger";
+      $("haltBanner").classList.remove("show");
+    }
+
+    $("lastUpdate").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  }
+
+  function renderSelectOptions(snap) {
+    const info = snap.info || {};
+    const topics = (info.topics || []).filter((t) => !t.topic.startsWith("/inbox/"));
+    const nodes = info.nodes || [];
+
+    const fTopic = $("filterTopic");
+    const prevTopic = fTopic.value;
+    fTopic.innerHTML = `<option value="/**">全部话题 (/**)</option>` +
+      topics.map((t) => `<option value="${esc(t.topic)}">${esc(t.topic)} (${t.message_count})</option>`).join("");
+    if (Array.from(fTopic.options).some((o) => o.value === prevTopic)) fTopic.value = prevTopic;
+
+    $("topicDatalist").innerHTML = topics.map((t) => `<option value="${esc(t.topic)}"></option>`).join("");
+    if (!$("pubTopic").value && topics.length) {
+      const nonSys = topics.find((t) => !t.topic.startsWith("/sys/"));
+      if (nonSys) $("pubTopic").value = nonSys.topic;
+    }
+
+    const pTo = $("pubTo");
+    const prevTo = pTo.value;
+    pTo.innerHTML = `<option value="">广播给话题所有订阅者</option>` +
+      nodes.map((n) => `<option value="${esc(n.node_id)}">@${esc(n.node_id)} (${n.online ? "在线" : "离线"})</option>`).join("");
+    if (Array.from(pTo.options).some((o) => o.value === prevTo)) pTo.value = prevTo;
+  }
+
+  function renderTopology(snap) {
+    const svg = $("topoSvg");
+    const info = snap.info || {};
+    const messages = snap.messages || [];
+    const nodes = (info.nodes || []).slice().sort((a, b) => (b.online - a.online) || a.node_id.localeCompare(b.node_id));
+    const topics = (info.topics || [])
+      .filter((t) => !t.topic.startsWith("/inbox/"))
+      .sort((a, b) => (b.online_subscribers - a.online_subscribers) || (b.updated_at - a.updated_at));
+
+    const W = Math.max(520, ($("graphWrap").clientWidth || 640) - 36);
+    const nodeW = 216, nodeH = 56, nodeGap = 14;
+    const topicW = 210, topicH = 48, topicGap = 14;
+    const padY = 20;
+    const leftX = 16;
+    const rightX = Math.max(leftX + nodeW + 110, W - topicW - 16);
+
+    const totalNodeH = nodes.length ? nodes.length * (nodeH + nodeGap) - nodeGap : 80;
+    const totalTopicH = topics.length ? topics.length * (topicH + topicGap) - topicGap : 80;
+    const H = Math.max(360, Math.max(totalNodeH, totalTopicH) + padY * 2);
+
+    svg.setAttribute("viewBox", `0 0 ${rightX + topicW + 16} ${H}`);
+    svg.style.height = H + "px";
+
+    if (!nodes.length && !topics.length) {
+      svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="#71717a" font-size="13">当前暂无节点或话题。在 Claude 里执行 bus_topic_create 或点击右上角「+ 新建话题」开始。</text>`;
+      return;
+    }
+
+    const nodePos = new Map();
+    const startNY = padY + Math.max(0, (H - padY * 2 - totalNodeH) / 2);
+    nodes.forEach((n, i) => {
+      nodePos.set(n.node_id, { x: leftX, y: startNY + i * (nodeH + nodeGap), w: nodeW, h: nodeH, data: n });
+    });
+
+    const topicPos = new Map();
+    const startTY = padY + Math.max(0, (H - padY * 2 - totalTopicH) / 2);
+    topics.forEach((t, i) => {
+      topicPos.set(t.topic, { x: rightX, y: startTY + i * (topicH + topicGap), w: topicW, h: topicH, data: t });
+    });
+
+    // Determine recent traffic edges (last 30s)
+    const nowSec = Date.now() / 1000;
+    const hotPairs = new Set();
+    messages.slice(-40).forEach((m) => {
+      if (nowSec - (m.ts || 0) <= 30 && m.from_node && m.topic) {
+        hotPairs.add(`${m.from_node}=>${m.topic}`);
+      }
+    });
+
+    const edges = [];
+    nodes.forEach((n) => {
+      const seenTopics = new Set();
+      (n.subscriptions || []).forEach((s) => {
+        if (s.topic.startsWith("/inbox/")) return;
+        topics.forEach((t) => {
+          if (topicMatches(s.topic, t.topic) && !seenTopics.has(t.topic)) {
+            seenTopics.add(t.topic);
+            edges.push({
+              nodeId: n.node_id,
+              topic: t.topic,
+              delivery: s.delivery || "wake",
+              queueGroup: s.queue_group || "",
+              hot: hotPairs.has(`${n.node_id}=>${t.topic}`),
+            });
+          }
+        });
+      });
+    });
+
+    const isSelectedEdge = (e) => {
+      if (!state.selectedId) return null;
+      if (state.selectedType === "node") return e.nodeId === state.selectedId;
+      if (state.selectedType === "topic") return e.topic === state.selectedId;
+      return null;
+    };
+
+    const parts = [];
+    // Column titles
+    parts.push(`<text x="${leftX}" y="13" fill="#71717a" font-size="11" font-weight="600">NODES (${nodes.length})</text>`);
+    parts.push(`<text x="${rightX}" y="13" fill="#71717a" font-size="11" font-weight="600">TOPICS (${topics.length})</text>`);
+
+    // Edges
+    edges.forEach((e, idx) => {
+      const np = nodePos.get(e.nodeId);
+      const tp = topicPos.get(e.topic);
+      if (!np || !tp) return;
+      const x1 = np.x + np.w;
+      const y1 = np.y + np.h / 2;
+      const x2 = tp.x;
+      const y2 = tp.y + tp.h / 2;
+      const dx = (x2 - x1) * 0.45;
+      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      const sel = isSelectedEdge(e);
+      let cls = "edge-path";
+      if (e.delivery === "buffer") cls += " buffer";
+      if (sel === false) cls += " dim";
+      else if (sel === true) cls += " active";
+      else if (e.hot) cls += " hot";
+
+      const pathId = `edge-${idx}`;
+      parts.push(`<path id="${pathId}" class="${cls}" d="${d}" />`);
+      if (e.queueGroup) {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2 - 4;
+        parts.push(`<text class="edge-label" x="${mx}" y="${my}" text-anchor="middle">qg:${esc(e.queueGroup)}</text>`);
+      }
+      if (e.hot && sel !== false) {
+        parts.push(`<circle class="pulse-dot" r="3.5"><animateMotion dur="1.6s" repeatCount="indefinite"><mpath href="#${pathId}"/></animateMotion></circle>`);
+      }
+    });
+
+    // Nodes
+    nodes.forEach((n) => {
+      const p = nodePos.get(n.node_id);
+      const sel = state.selectedType === "node" && state.selectedId === n.node_id;
+      const dotColor = !n.online ? "#a1a1aa" : (n.busy ? "#d97706" : "#16a34a");
+      const conc = `${n.active_count || 0}/${n.max_concurrency || 1}`;
+      const modeLabel = n.mode === "worker" ? "worker" : "live";
+      parts.push(`
+        <g class="node-card ${sel ? "selected" : ""} ${n.online ? "" : "offline"}" data-type="node" data-id="${esc(n.node_id)}" tabindex="0" role="button" aria-label="节点 ${esc(n.node_id)}">
+          <rect class="box" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" />
+          <circle cx="${p.x + 14}" cy="${p.y + 20}" r="4.5" fill="${dotColor}" />
+          <text x="${p.x + 25}" y="${p.y + 24}" font-family="var(--mono)" font-size="12" font-weight="600" fill="#09090b">${esc(n.node_id.slice(0, 22))}</text>
+          <text x="${p.x + 14}" y="${p.y + 43}" font-family="var(--mono)" font-size="10.5" fill="#71717a">${esc(agentTag(n.agent_type))} · ${modeLabel} · 槽位 ${conc}</text>
+        </g>
+      `);
+    });
+
+    // Topics
+    topics.forEach((t) => {
+      const p = topicPos.get(t.topic);
+      const sel = state.selectedType === "topic" && state.selectedId === t.topic;
+      const subText = `${t.online_subscribers} 在线订阅 · ${t.message_count} 消息${t.has_retained ? " · 滞留" : ""}`;
+      parts.push(`
+        <g class="topic-card ${sel ? "selected" : ""}" data-type="topic" data-id="${esc(t.topic)}" tabindex="0" role="button" aria-label="话题 ${esc(t.topic)}">
+          <rect class="box" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" />
+          <text x="${p.x + 16}" y="${p.y + 21}" font-family="var(--mono)" font-size="12" font-weight="600" fill="#09090b">${esc(t.topic.slice(0, 24))}</text>
+          <text x="${p.x + 16}" y="${p.y + 38}" font-family="var(--sans)" font-size="10.5" fill="#71717a">${esc(subText)}</text>
+        </g>
+      `);
+    });
+
+    svg.innerHTML = parts.join("");
+
+    svg.querySelectorAll("[data-type]").forEach((el) => {
+      const onSelect = () => {
+        const typ = el.getAttribute("data-type");
+        const id = el.getAttribute("data-id");
+        if (state.selectedType === typ && state.selectedId === id) {
+          state.selectedType = null;
+          state.selectedId = null;
+        } else {
+          state.selectedType = typ;
+          state.selectedId = id;
+          if (typ === "topic") {
+            $("filterTopic").value = id;
+            $("pubTopic").value = id;
+          }
+        }
+        renderAll();
+      };
+      el.addEventListener("click", onSelect);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); onSelect(); }
+      });
+    });
+
+    renderDetailStrip(snap);
+  }
+
+  function renderDetailStrip(snap) {
+    const strip = $("detailStrip");
+    const clearBtn = $("btnClearSelect");
+    const info = snap.info || {};
+    if (!state.selectedId) {
+      strip.firstElementChild.innerHTML = "点击左侧 <b>Node</b> 或右侧 <b>Topic</b> 可高亮连通路径并过滤右侧消息流。";
+      clearBtn.style.display = "none";
+      return;
+    }
+    clearBtn.style.display = "inline-flex";
+    if (state.selectedType === "node") {
+      const n = (info.nodes || []).find((x) => x.node_id === state.selectedId);
+      if (n) {
+        const subs = (n.subscriptions || []).filter((s) => !s.topic.startsWith("/inbox/")).map((s) => s.topic).join(", ") || "仅个人收件箱";
+        strip.firstElementChild.innerHTML = `节点 <code>${esc(n.node_id)}</code> · ${n.online ? "在线" : "离线"} · CWD <code>${esc(n.cwd || "—")}</code> · 订阅: <code>${esc(subs)}</code> · 已脱敏 ${n.total_redacted || 0} 处`;
+      }
+    } else if (state.selectedType === "topic") {
+      const t = (info.topics || []).find((x) => x.topic === state.selectedId);
+      if (t) {
+        strip.firstElementChild.innerHTML = `话题 <code>${esc(t.topic)}</code> · 创建者 <code>${esc(t.created_by || "—")}</code> · 说明: ${esc(t.description || "无")}`;
+      }
+    }
+  }
+
+  function renderStream(snap) {
+    const all = snap.messages || [];
+    const topicFilter = $("filterTopic").value || "/**";
+    const intentFilter = $("filterIntent").value || "all";
+    const query = ($("filterQuery").value || "").trim().toLowerCase();
+
+    const filtered = all.filter((m) => {
+      if (topicFilter !== "/**" && !topicMatches(topicFilter, m.topic)) return false;
+      if (state.selectedType === "node" && state.selectedId) {
+        if (m.from_node !== state.selectedId && m.to_node !== state.selectedId && m.topic !== `/inbox${state.selectedId}`) {
+          return false;
+        }
+      }
+      if (intentFilter !== "all" && m.intent !== intentFilter) return false;
+      if (query) {
+        const hay = `${m.topic} ${m.from_node} ${m.to_node} ${m.text}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    }).slice().reverse();
+
+    $("streamCount").textContent = `${filtered.length} 条`;
+    const list = $("streamList");
+    if (!filtered.length) {
+      list.innerHTML = `<div class="empty-state">当前筛选条件下暂无消息。</div>`;
+      return;
+    }
+
+    list.innerHTML = filtered.map((m) => {
+      const intent = m.intent || "notify";
+      const toPart = m.to_node ? ` <span>→ @${esc(m.to_node)}</span>` : "";
+      const redPill = (m.redacted_count > 0) ? `<span class="pill redacted">已脱敏 ${m.redacted_count}</span>` : "";
+      const hopPill = (m.hop_count > 0) ? `<span class="pill">hop ${m.hop_count}/${m.max_hops || 6}</span>` : "";
+      return `
+        <article class="msg-card intent-${esc(intent)}">
+          <div class="msg-head">
+            <div class="msg-route">
+              <span>${esc(m.from_node || "unknown")}</span>
+              <span>→</span>
+              <span>${esc(m.topic)}</span>
+              ${toPart}
+            </div>
+            <div>
+              <span class="pill ${esc(intent)}">${esc(intent)}</span>
+              ${hopPill}
+              ${redPill}
+              <span>#${m.seq} · ${fmtTime(m.ts)}</span>
+            </div>
+          </div>
+          <div class="msg-body">${esc(m.text || JSON.stringify(m.data || {}))}</div>
+        </article>
+      `;
+    }).join("");
+  }
+
+  function renderAll() {
+    if (!state.snapshot) return;
+    renderHeader(state.snapshot);
+    renderSelectOptions(state.snapshot);
+    renderTopology(state.snapshot);
+    renderStream(state.snapshot);
+  }
+
+  async function refresh() {
+    try {
+      const snap = await api("/api/dashboard/snapshot");
+      if (!snap.ok) {
+        $("connDot").className = "dot halted";
+        $("connText").textContent = "连接异常: " + (snap.error || "error");
+        return;
+      }
+      state.snapshot = snap;
+      renderAll();
+    } catch (err) {
+      $("connDot").className = "dot halted";
+      $("connText").textContent = "离线: " + err.message;
+    }
+  }
+
+  function startTimer() {
+    if (state.timer) clearInterval(state.timer);
+    if (state.autoRefresh) state.timer = setInterval(refresh, 2000);
+  }
+
+  // Event wiring
+  $("btnRefresh").addEventListener("click", refresh);
+  $("btnAutoRefresh").addEventListener("click", () => {
+    state.autoRefresh = !state.autoRefresh;
+    $("btnAutoRefresh").setAttribute("aria-pressed", String(state.autoRefresh));
+    $("btnAutoRefresh").textContent = state.autoRefresh ? "自动刷新 2s" : "已暂停刷新";
+    startTimer();
+  });
+
+  async function toggleHalt() {
+    const halted = Boolean(state.snapshot && state.snapshot.info && state.snapshot.info.halted);
+    if (halted) {
+      await api("/api/dashboard/resume", "POST", {});
+    } else {
+      await api("/api/dashboard/halt", "POST", { reason: "拓扑看板人工急停" });
+    }
+    await refresh();
+  }
+  $("btnHalt").addEventListener("click", toggleHalt);
+  $("btnResumeBanner").addEventListener("click", toggleHalt);
+
+  $("btnClearSelect").addEventListener("click", () => {
+    state.selectedType = null;
+    state.selectedId = null;
+    $("filterTopic").value = "/**";
+    renderAll();
+  });
+
+  $("filterTopic").addEventListener("change", renderAll);
+  $("filterIntent").addEventListener("change", renderAll);
+  $("filterQuery").addEventListener("input", renderAll);
+
+  $("pubText").addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      $("pubForm").requestSubmit();
+    }
+  });
+
+  $("pubForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const topic = $("pubTopic").value.trim();
+    const text = $("pubText").value.trim();
+    if (!topic || !text) return;
+    $("btnSend").disabled = true;
+    try {
+      const res = await api("/api/dashboard/pub", "POST", {
+        topic,
+        to_node: $("pubTo").value,
+        intent: $("pubIntent").value,
+        text,
+      });
+      if (res.ok) {
+        $("pubText").value = "";
+        $("composerStatus").textContent = `已发布 #${res.seq} 到 ${res.topic}` + (res.redacted_count ? `（本地脱敏 ${res.redacted_count} 处）` : "");
+        await refresh();
+      } else {
+        $("composerStatus").textContent = "发送失败: " + (res.error || "unknown");
+      }
+    } finally {
+      $("btnSend").disabled = false;
+    }
+  });
+
+  const dlg = $("topicDialog");
+  $("btnNewTopic").addEventListener("click", () => dlg.showModal());
+  $("btnCloseDialog").addEventListener("click", () => dlg.close());
+  $("btnCancelDialog").addEventListener("click", () => dlg.close());
+  $("topicForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const topic = $("newTopicName").value.trim();
+    if (!topic) return;
+    const res = await api("/api/dashboard/topic", "POST", {
+      topic,
+      description: $("newTopicDesc").value.trim(),
+      retained_text: $("newTopicRetain").value.trim(),
+    });
+    if (res.ok) {
+      $("newTopicName").value = "";
+      $("newTopicDesc").value = "";
+      $("newTopicRetain").value = "";
+      $("pubTopic").value = res.topic.topic;
+      dlg.close();
+      await refresh();
+    } else {
+      alert("创建失败: " + (res.error || "unknown"));
+    }
+  });
+
+  window.addEventListener("resize", () => state.snapshot && renderTopology(state.snapshot));
+
+  refresh();
+  startTimer();
+})();
+</script>
+</body>
+</html>

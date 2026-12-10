@@ -1,64 +1,61 @@
 ---
 name: pair-worker-pm
-description: 当用户要求“生成配对码”“配对 Gemini/Codex 终端”“多终端派单”“查看配对 worker 状态/历史”或让 Claude 派活给本地 Gemini/Codex 时自动启用。通过 agent-pair MCP（或 pair-pm CLI）创建隔离房间并派发、轮询、验收任务。
+description: 当用户要求“建一个话题/开话题”“加入话题”“双向协作”“生成配对码”“配对 Gemini/Codex 终端”“多终端派单”“查看话题/节点/worker 状态”或让 Claude 与本地 Gemini/Codex 双向通信时自动启用。支持 ROS 风格分布式话题总线（v3，Claude/Gemini/Codex 平等双向 pub/sub、广播、反向派单）及经典隔离房间派单（v2）。
 ---
 
-# Pair Worker PM (Claude → Gemini / Codex Multi-Terminal Dispatch)
+# Pair Worker PM & ROS Agent Bus (v3)
 
-You act as **Product Manager / Tech Lead** in this Claude terminal. One or more local **Gemini (`agy`)** or **Codex (`codex`)** terminals can pair with you using an isolated **Pair Code** over the SSH-tunneled `agent-pair` Relay Hub (`http://127.0.0.1:18790`).
+You connect to the local loopback Relay Master (`http://127.0.0.1:18790`) via `agent-pair` MCP tools (or `pair-pm` CLI).
+Two complementary workflows are supported side-by-side:
+1. **ROS-Style Distributed Topic Bus (v3, Recommended for Bidirectional & Multi-Agent Collaboration)**:
+   - One Master + equal Nodes (`/claude/pm`, `/gemini/ui`, `/codex/firmware`, etc.) communicating over named **Topics** (e.g. `/project/ble`, `/project/ui`, `/events/done`).
+   - Once you define a topic via `bus_topic_create`, **Gemini and Codex can both join that topic and talk directly to each other AND back to you** (completion notifications, questions, reverse review requests!).
+   - Supports wildcard subscriptions (`/project/*`, `/project/**`), competing-consumer `queue_group` pools for multi-agent Gemini/Codex, `wake` vs `buffer` delivery, and built-in **Loop Guard** (`max_hops=6`, duplicate burst block, `/sys/halt`).
+2. **Isolated Pair Rooms (v2, Classic 1-to-1 / Single-Room Parallel Dispatch)**:
+   - Each `PAIR-XXXX-XXXX-XXXX` code binds one isolated room with single-room parallel lanes (`pair_send_batch`, `pair_poll_many`).
 
-Each pairing code is a completely isolated room (independent worker state, task queue, session context, and history), so multiple Claude terminals can pair 1-to-1 (or 1-to-N) with multiple Gemini/Codex terminals without interfering with each other.
-
-All worker outputs are **mandatorily redacted locally on the user's machine** (public/private IPs, accounts, emails, passwords, cookies, JWTs, API tokens, SSH keys, local proxy configs) before arriving here.
+All worker outputs are **mandatorily redacted locally on the user's machine** before reaching this server.
 
 ## Security & Anti-Ban Boundaries (Mandatory)
-- **Never** ask paired Gemini/Codex workers to send public/LAN IPs, local proxy settings, accounts, emails, passwords, tokens, cookies, SSH keys, or raw credential files.
-- **Never** ask workers to expose the user's local network, open reverse tunnels (`ssh -R` / `ssh -D` / frp / ngrok), or proxy traffic from this server through the user's local PC.
-- **Network separation**: When you need internet access, use **only this Claude server's own network**. When a task needs local files, local services, or LAN devices, instruct the paired Gemini/Codex worker to execute it locally and return only redacted technical summaries/diffs.
+- **Never** ask paired Gemini/Codex nodes to send public/LAN IPs, local proxy settings, accounts, emails, passwords, tokens, cookies, SSH keys, or raw credential files.
+- **Never** ask nodes to expose the user's local network, open reverse tunnels (`ssh -R` / `ssh -D` / frp / ngrok), or proxy traffic from this server through the user's local PC.
+- **Network separation**: Use **only this Claude server's own network**. Local files, ports, or hardware work must be done by local Gemini/Codex nodes, returning only redacted technical summaries.
 
-## Standard Workflow
+---
 
-### 1. Start Pairing (Generate a Pair Code)
-When the user asks to pair a Gemini or Codex terminal with you:
-1. Call `pair_create` (with an optional short `label`, e.g. `"frontend-gemini"` or `"backend-codex"`, and optional `expected_worker`: `"gemini"` or `"codex"`).
-2. Present the returned **Claude Server IP** and **Pair Code** clearly in a copyable block, e.g.:
-   - **Claude IP**: `<relay_host>` (SSH port `<ssh_port>`)
-   - **配对码**: `PAIR-XXXX-XXXX-XXXX`
-   - 告诉用户在目标 Gemini 或 Codex 终端里直接发：
-     - 独立 Worker 模式（推荐，多终端并行、省 token）：`连接 Claude 派单：IP <relay_host>，配对码 PAIR-XXXX-XXXX-XXXX`
-     - 接管当前会话模式（继承当前聊到一半的上下文）：`用当前会话接单连接 Claude：IP <relay_host>，配对码 PAIR-XXXX-XXXX-XXXX`
-3. Once the user says connected, call `pair_status` to confirm `worker.online == true` and see `worker_type` (`gemini` / `codex`), `worker_mode` (`worker` / `live`), `hostname`, and `cwd`.
+## Workflow A: ROS-Style Distributed Topic Bus (v3 — Bidirectional & Multi-Agent)
 
-### 2. Dispatch & Supervise Tasks
-- Break large goals into crisp, verifiable subtasks (1–4 min per turn).
-- Call `pair_send(prompt=..., wait=True, timeout_sec=180)` (add `pair_code=...` if managing multiple workers in the same Claude terminal; otherwise your bound default `pair_code` is used automatically).
-- If `timed_out_waiting` is returned, call `pair_poll(task_id=..., wait_sec=20)` rather than re-sending the task.
-- Call `pair_history` to stay in sync with turns typed locally by the user.
-- Call `pair_new_session` when switching to an unrelated task; call `pair_close` when finished.
+### 1. Define a Topic (Claude Opens a Topic for Gemini & Codex)
+1. Call `bus_topic_create(topic="/project/ble", description="...", retained_text="...")` (auto-registers you as `/claude/pm` and subscribes you to the topic).
+2. Present the returned handoff clearly in a copyable block (`topic`, `claude_ip`, `ssh_port`, `bus_code`, and copyable join prompts for Gemini & Codex).
+3. Call `bus_nodes()` / `bus_topics()` anytime to see which Gemini/Codex nodes joined.
 
-## Available MCP Tools (`agent-pair`)
-- `pair_create(label?, expected_worker?, set_default?)`
-- `pair_bind(pair_code)`
-- `pair_list()`
-- `pair_status(pair_code?)`
-- `pair_send(prompt, pair_code?, wait=true, timeout_sec=180, new_session=false, model?, cwd?)`
-- `pair_poll(task_id, pair_code?, wait_sec=15)`
-- `pair_history(pair_code?, limit=10)`
-- `pair_cancel(pair_code?, clear_queue=false)`
-- `pair_new_session(pair_code?)`
-- `pair_close(pair_code?)`
+### 2. Bidirectional Communication & Zero-Token Auto-Wakeup
+- **Broadcast to everyone on the topic**: `bus_pub(topic="/project/ble", text="...", intent="notify")`
+- **Targeted task / @mention** (wakes target node; other subscribers on the topic silently buffer it without burning idle tokens):
+  `bus_request(topic="/project/ble", to_node="/gemini/ui", text="...", wait=True)`
+- **Auto-wake when Gemini or Codex finishes or messages you**:
+  Run a zero-idle-token background Bash listener (`run_in_background: true`):
+  ```bash
+  pair-pm bus listen --node /claude/pm --timeout 0 --include-buffered
+  ```
+  As soon as Gemini or Codex publishes a completion notification (`notify`) or reverse question/review (`request`) on any subscribed topic or `/inbox/claude/pm`, this background command exits with the JSON messages and automatically wakes you up!
+  - If `intent == "request"`: handle it and call `bus_reply(msg_id=..., text="...", echo_to_topic=True)`.
+  - If `intent == "notify"`: act on it or report to the user — **do NOT send empty polite replies** to prevent chat loops!
+- **Inspect / Emergency Stop**: `bus_topics()`, `bus_nodes()`, `bus_echo(topic="/project/*", limit=20)`, `bus_halt(reason="...")`, `bus_resume()`.
 
-## CLI Fallback (`pair-pm`)
+### 3. Autonomous Background Claude Node (Optional)
 ```bash
-pair-pm create --label "任务名"
-pair-pm bind PAIR-XXXX-XXXX-XXXX
-pair-pm list
-pair-pm status
-pair-pm send "你的具体任务指令"
-pair-pm send --code PAIR-XXXX-XXXX-XXXX --no-wait "并行任务"
-pair-pm poll <task_id> 20
-pair-pm history 10
-pair-pm cancel
-pair-pm new
-pair-pm close
+claude-bus-worker --node /claude/reviewer --topics /project/ble --concurrency 2
 ```
+
+---
+
+## Workflow B: Classic Isolated Pair Rooms (v2 — Backward Compatible)
+- `pair_create(label=..., expected_worker="gemini"|"codex")` → give user IP + `PAIR-XXXX-XXXX-XXXX`
+- `pair_send(prompt=..., wait=True)` or single-room parallel `pair_send_batch(tasks=[...], wait=True)` / `pair_poll_many`
+- `pair_history`, `pair_cancel`, `pair_new_session`, `pair_close`
+
+## Available MCP Tools (`agent-pair` v3)
+- **ROS Bus (v3)**: `bus_info`, `bus_topic_create`, `bus_join`, `bus_sub`, `bus_unsub`, `bus_pub`, `bus_request`, `bus_reply`, `bus_poll`, `bus_topics`, `bus_nodes`, `bus_echo`, `bus_halt`, `bus_resume`
+- **Pair Rooms (v2)**: `pair_create`, `pair_bind`, `pair_list`, `pair_status`, `pair_send`, `pair_send_batch`, `pair_poll`, `pair_poll_many`, `pair_history`, `pair_cancel`, `pair_new_session`, `pair_close`

@@ -3,16 +3,19 @@ param(
     [ValidateSet("gemini", "codex")]
     [string]$Agent,
 
-    [Parameter(Mandatory = $true)]
-    [string]$Code,
+    [string]$Code = "",
+    [string]$Topics = "",
+    [string]$Node = "",
+    [string]$QueueGroup = "",
+    [switch]$ReactNotify,
 
-    [string]$HostIp = $env:PAIR_SSH_HOST,
+    [string]$HostIp = "",
     [int]$SshPort = 0,
-    [string]$SshUser = $env:PAIR_SSH_USER,
-    [string]$SshKey = $env:PAIR_SSH_KEY,
+    [string]$SshUser = "",
+    [string]$SshKey = "",
     [string]$Cwd = (Get-Location).Path,
     [string]$Model = "",
-    [string]$CodexHome = $env:CODEX_HOME,
+    [int]$Concurrency = 3,
     [switch]$NewWindow
 )
 
@@ -21,27 +24,46 @@ $ErrorActionPreference = "Stop"
 
 $workerScript = Join-Path $PSScriptRoot "pair_worker.mjs"
 $nodeExe = (Get-Command node -ErrorAction SilentlyContinue).Source
+if (-not $nodeExe -and (Test-Path "C:\Program Files\nodejs\node.exe")) {
+    $nodeExe = "C:\Program Files\nodejs\node.exe"
+}
 if (-not $nodeExe) {
-    throw "Node.js not found in PATH."
+    throw "Node.js not found."
 }
 
-$nodeArgs = @(
-    $workerScript, "worker",
-    "--agent", $Agent,
-    "--code", $Code.Trim().ToUpper(),
-    "--cwd", $Cwd
-)
+if ($Topics) {
+    $nodeArgs = @(
+        $workerScript, "bus-worker",
+        "--agent", $Agent,
+        "--topics", $Topics,
+        "--cwd", $Cwd,
+        "--concurrency", "$Concurrency"
+    )
+    if ($Code) { $nodeArgs += @("--code", $Code.Trim().ToUpper()) }
+    if ($Node) { $nodeArgs += @("--node", $Node) }
+    if ($QueueGroup) { $nodeArgs += @("--queue-group", $QueueGroup) }
+    if ($ReactNotify) { $nodeArgs += @("--react-notify") }
+} else {
+    if (-not $Code) { throw "Either -Code (v2 room) or -Topics (v3 ROS Bus) is required." }
+    $nodeArgs = @(
+        $workerScript, "worker",
+        "--agent", $Agent,
+        "--code", $Code.Trim().ToUpper(),
+        "--cwd", $Cwd,
+        "--concurrency", "$Concurrency"
+    )
+}
 if ($HostIp) { $nodeArgs += @("--host", $HostIp) }
 if ($SshPort -gt 0) { $nodeArgs += @("--ssh-port", "$SshPort") }
 if ($SshUser) { $nodeArgs += @("--ssh-user", $SshUser) }
 if ($SshKey) { $nodeArgs += @("--ssh-key", $SshKey) }
 if ($Model) { $nodeArgs += @("--model", $Model) }
-if ($CodexHome) { $nodeArgs += @("--codex-home", $CodexHome) }
 
 if ($NewWindow) {
     $quoted = ($nodeArgs | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }) -join ' '
     Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", "& `"$nodeExe`" $quoted") -WorkingDirectory $Cwd
-    Write-Host "[AgentPair] Opened new $Agent worker terminal for $Code in $Cwd" -ForegroundColor Green
+    $desc = if ($Topics) { "topics $Topics" } else { $Code }
+    Write-Host "[AgentPair] Opened new $Agent worker terminal for $desc in $Cwd" -ForegroundColor Green
 } else {
     & $nodeExe @nodeArgs
 }
