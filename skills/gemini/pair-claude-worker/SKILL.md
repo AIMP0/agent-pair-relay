@@ -41,7 +41,11 @@ node $w bus-listen --node "/gemini/<ROLE_OR_NAME>" --timeout 0 --include-buffere
 ```
 
 ### Step 3: Handle Incoming Messages (with Multi-Agent Subagents!)
-- **Loop-Guard Rule**: Do NOT send empty polite replies ("收到/好的") to pure `notify` broadcasts.
+- **Node Name Conflict Rule**: If `bus-join` returns `conflict: true` (HTTP 409), re-run `bus-join` using the returned `suggested_node_id` (e.g. `/gemini/ui-2`) instead of `--force`.
+- **Strict Ownership & Loop-Guard Rules (NEVER violate)**:
+  - **NEVER execute any message inside `buffered`** (passive peer context only).
+  - **NEVER execute any message whose `to_node` is non-empty and does NOT match your own `node_id`**.
+  - Do NOT send empty polite replies ("收到/好的") to pure `notify` broadcasts.
 - For `intent == "request"` or assigned work:
   - Break large/independent subtasks across parallel **`invoke_subagent`** workers (use `Workspace: "share"` for concurrent file edits!) or `run_workflow`.
   - Write your concise redacted summary to `$env:TEMP\bus_reply_<MSG_ID>.md` and reply via `bus-reply`:

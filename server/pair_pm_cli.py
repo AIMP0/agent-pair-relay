@@ -215,7 +215,7 @@ def handle_bus_cmd(args):
                 return res
             if res.get("superseded"):
                 return {"ok": True, "status": "superseded", "node_id": node_id}
-            if res.get("messages") or (args.include_buffered and res.get("buffered")):
+            if res.get("messages"):
                 return {
                     "ok": True,
                     "status": "messages",

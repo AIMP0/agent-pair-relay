@@ -1626,15 +1626,16 @@ async function cmdBusHeartbeat(opts) {
     const client = new BusRelayClient(meta.base_url, meta.bus_code);
     const res = await client.registerNode({
       node_id: meta.node_id,
-      agent_type: meta.agent,
+      session_id: meta.session_id || "",
+      agent_type: meta.agent || "gemini",
       mode: "live",
-      hostname: meta.hostname,
+      hostname: meta.hostname || os.hostname(),
       cwd: meta.cwd,
       max_concurrency: meta.max_concurrency || 1,
       capabilities: meta.capabilities || ["live", "subagents"],
       replay_last: 0,
     });
-    if (!res.ok && res.status_code === 401) break;
+    if (!res.ok && (res.status_code === 401 || res.status_code === 409 || res.conflict)) break;
     await sleep(18000);
   }
 }
@@ -1653,17 +1654,28 @@ async function cmdBusJoin(opts) {
   const client = new BusRelayClient(baseUrl, code);
 
   const metaFile = busNodeMetaPath(nodeId);
+  let oldMeta = null;
   if (fs.existsSync(metaFile)) {
     try {
-      const old = JSON.parse(fs.readFileSync(metaFile, "utf8"));
-      if (old.heartbeat_pid) killPidTree(Number(old.heartbeat_pid));
+      oldMeta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
     } catch {}
   }
+
+  const sessionId =
+    String(
+      opts.sessionId ||
+        opts.conversationId ||
+        process.env.ANTIGRAVITY_CONVERSATION_ID ||
+        process.env.CODEX_THREAD_ID ||
+        ""
+    ).trim() || `sess-${crypto.randomUUID()}`;
 
   const subs = parseTopicList(opts.topics || opts.topic || "", opts.delivery || "wake", opts.queueGroup || "");
   const caps = agentType === "gemini" ? ["gemini", "live", "subagents", "multi-agent", "code"] : [agentType, "live", "code"];
   const reg = await client.registerNode({
     node_id: nodeId,
+    session_id: sessionId,
+    force: Boolean(opts.force),
     agent_type: agentType,
     mode: "live",
     hostname,
@@ -1680,8 +1692,16 @@ async function cmdBusJoin(opts) {
     process.exit(1);
   }
 
+  // Only kill old heartbeat AFTER registration succeeds (so 409 conflicts never disrupt the active owner!)
+  if (oldMeta && oldMeta.heartbeat_pid) {
+    try {
+      killPidTree(Number(oldMeta.heartbeat_pid));
+    } catch {}
+  }
+
   const meta = {
     node_id: nodeId,
+    session_id: sessionId,
     bus_code: code,
     base_url: baseUrl,
     host: opts.host || DEFAULT_HOST,
@@ -1766,7 +1786,7 @@ async function cmdBusListen(opts) {
       console.log(JSON.stringify({ ok: true, status: "superseded", node_id: nodeId }, null, 2));
       return;
     }
-    if ((res.messages && res.messages.length) || (includeBuffered && res.buffered && res.buffered.length)) {
+    if (res.messages && res.messages.length) {
       console.log(
         JSON.stringify(
           {
@@ -2104,8 +2124,11 @@ async function cmdBusWorker(opts) {
   const client = new BusRelayClient(baseUrl, code);
 
   const subs = parseTopicList(topicsRaw, "wake", queueGroup);
+  const workerSessionId = String(opts.sessionId || "").trim() || `worker-${crypto.randomUUID()}`;
   const reg = await client.registerNode({
     node_id: nodeId,
+    session_id: workerSessionId,
+    force: Boolean(opts.force),
     agent_type: agentType,
     mode: "worker",
     hostname,
@@ -2402,6 +2425,8 @@ function parseArgs(argv) {
     includeBuffered: false,
     replaceSubs: false,
     reactNotify: false,
+    force: false,
+    sessionId: "",
     port: 18799,
     open: false,
   };
@@ -2454,6 +2479,8 @@ function parseArgs(argv) {
     else if (a === "--include-buffered") opts.includeBuffered = true;
     else if (a === "--replace-subs") opts.replaceSubs = true;
     else if (a === "--react-notify") opts.reactNotify = true;
+    else if (a === "--force") opts.force = true;
+    else if (a === "--session-id") opts.sessionId = next();
     else if (a === "--port") opts.port = Number(next());
     else if (a === "--open") opts.open = true;
   }

@@ -180,7 +180,7 @@ class RosAgentBusTests(unittest.TestCase):
         self.assertEqual(st, 200, req_pub)
         req_id = req_pub["msg_id"]
 
-        # Targeted to /claude/pm -> Claude wakes; Codex gets it in buffer (does NOT wake!)
+        # Targeted request to /claude/pm -> Claude wakes; Codex NEVER receives someone else's request!
         c_poll = mcp.handle_tool_call("bus_poll", {"node_id": "/claude/pm", "wait_sec": 1})
         self.assertEqual(len(c_poll["messages"]), 1)
         self.assertEqual(c_poll["messages"][0]["msg_id"], req_id)
@@ -188,7 +188,7 @@ class RosAgentBusTests(unittest.TestCase):
         st, x_wake = bus_req(self.base_url, self.bus_code, "GET", "/api/v3/bus/next?node_id=/codex/fw&wait=0&include_buffered=0")
         self.assertEqual(len(x_wake["messages"]), 0)
         st, x_buf = bus_req(self.base_url, self.bus_code, "GET", "/api/v3/bus/next?node_id=/codex/fw&wait=0&include_buffered=1")
-        self.assertEqual(len(x_buf["buffered"]), 1)
+        self.assertEqual(len(x_buf["buffered"]), 0)
 
         # Claude replies via bus_reply (with echo_to_topic=True) -> Gemini wakes ONCE, not twice!
         rep = mcp.handle_tool_call(
@@ -325,6 +325,118 @@ class RosAgentBusTests(unittest.TestCase):
         self.assertNotIn("8.8.8.8", txt)
         self.assertNotIn("sk-proj-1234567890", txt)
         self.assertIn("[REDACTED", txt)
+
+    def test_06_targeted_request_isolation_buffered_no_wake_and_node_conflict(self):
+        # 1. Two Gemini nodes join the same shared topic with distinct session_ids
+        st, r_a = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-a", "session_id": "sess-a1", "agent_type": "gemini", "topics": ["/iso/work"]},
+        )
+        self.assertEqual(st, 200, r_a)
+        st, r_b = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-b", "session_id": "sess-b1", "agent_type": "gemini", "topics": ["/iso/work"]},
+        )
+        self.assertEqual(st, 200, r_b)
+
+        # 2. Claude publishes a targeted request ONLY for /gemini/iso-a on /iso/work
+        st, req = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/pub",
+            {
+                "topic": "/iso/work",
+                "from_node": "/claude/pm",
+                "to_node": "/gemini/iso-a",
+                "intent": "request",
+                "text": "ONLY iso-a: edit backend task",
+            },
+        )
+        self.assertEqual(st, 200, req)
+
+        # /gemini/iso-b MUST NOT wake AND MUST NOT receive it in buffered!
+        st, b_poll = bus_req(
+            self.base_url, self.bus_code, "GET",
+            "/api/v3/bus/next?node_id=/gemini/iso-b&wait=0.3&include_buffered=1",
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(b_poll["messages"], [])
+        self.assertEqual(b_poll["buffered"], [])
+
+        # Newly joined /gemini/iso-c MUST NOT see iso-a's private request in topic_context replay
+        st, r_c = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-c", "session_id": "sess-c1", "agent_type": "gemini", "topics": ["/iso/work"], "replay_last": 10},
+        )
+        self.assertEqual(st, 200, r_c)
+        replayed_texts = [m["text"] for tc in r_c["topic_context"] for m in tc.get("recent_messages", [])]
+        self.assertFalse(any("ONLY iso-a" in t for t in replayed_texts), replayed_texts)
+
+        # 3. Targeted notify to /gemini/iso-a buffers on /gemini/iso-b WITHOUT waking long-poll!
+        st, ntf = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/pub",
+            {
+                "topic": "/iso/work",
+                "from_node": "/claude/pm",
+                "to_node": "/gemini/iso-a",
+                "intent": "notify",
+                "text": "FYI status update for iso-a",
+            },
+        )
+        self.assertEqual(st, 200, ntf)
+        t0 = time.time()
+        st, b_long = bus_req(
+            self.base_url, self.bus_code, "GET",
+            "/api/v3/bus/next?node_id=/gemini/iso-b&wait=0.4&include_buffered=1",
+        )
+        elapsed = time.time() - t0
+        self.assertEqual(st, 200)
+        self.assertGreaterEqual(elapsed, 0.35, "Long-poll must not wake early for buffered-only peer notify")
+        self.assertEqual(b_long["messages"], [])
+        self.assertEqual(b_long["buffered"], [])
+
+        # When /gemini/iso-b DOES get its own wake message, buffered context rides along!
+        st, b_req = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/pub",
+            {
+                "topic": "/iso/work",
+                "from_node": "/claude/pm",
+                "to_node": "/gemini/iso-b",
+                "intent": "request",
+                "text": "ONLY iso-b: run task B",
+            },
+        )
+        self.assertEqual(st, 200, b_req)
+        st, b_woken = bus_req(
+            self.base_url, self.bus_code, "GET",
+            "/api/v3/bus/next?node_id=/gemini/iso-b&wait=1&include_buffered=1",
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(len(b_woken["messages"]), 1)
+        self.assertIn("ONLY iso-b", b_woken["messages"][0]["text"])
+        self.assertEqual(len(b_woken["buffered"]), 1)
+        self.assertIn("FYI status update", b_woken["buffered"][0]["text"])
+
+        # 4. Duplicate online node name from another session -> HTTP 409 + suggested_node_id
+        st, conflict = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-a", "session_id": "sess-intruder", "agent_type": "gemini", "topics": ["/iso/work"]},
+        )
+        self.assertEqual(st, 409, conflict)
+        self.assertTrue(conflict.get("conflict"))
+        self.assertEqual(conflict.get("suggested_node_id"), "/gemini/iso-a-2")
+
+        # Same session re-register -> 200 OK
+        st, same_ok = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-a", "session_id": "sess-a1", "agent_type": "gemini", "topics": ["/iso/work"]},
+        )
+        self.assertEqual(st, 200, same_ok)
+
+        # Explicit force=True takeover -> 200 OK
+        st, forced = bus_req(
+            self.base_url, self.bus_code, "POST", "/api/v3/bus/nodes/register",
+            {"node_id": "/gemini/iso-a", "session_id": "sess-intruder", "force": True, "agent_type": "gemini", "topics": ["/iso/work"]},
+        )
+        self.assertEqual(st, 200, forced)
 
 
 if __name__ == "__main__":

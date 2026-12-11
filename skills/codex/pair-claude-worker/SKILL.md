@@ -29,8 +29,9 @@ Continuous listen loop (NEVER stop on timeout!):
 ```powershell
 node $w bus-listen --node "/codex/<ROLE>" --timeout 120 --include-buffered
 ```
+- On `bus-join` returning `conflict: true` (HTTP 409): re-run `bus-join` with the returned `suggested_node_id` instead of `--force`.
 - On `"status": "timeout"`: immediately call `bus-listen` again without stopping.
-- On `"status": "messages"`: ignore empty `notify` chatter (Loop-Guard); for `request` or assigned tasks, execute, submit redacted reply via `bus-reply --node "/codex/<ROLE>" --msg-id "<MSG_ID>" --file "$env:TEMP\bus_reply_<MSG_ID>.md"`, and immediately loop back to `bus-listen`!
+- On `"status": "messages"`: **NEVER execute any message in `buffered` or any message whose `to_node` is non-empty and does NOT match your own `node_id`**; ignore empty `notify` chatter (Loop-Guard); for `request` or assigned tasks, execute, submit redacted reply via `bus-reply --node "/codex/<ROLE>" --msg-id "<MSG_ID>" --file "$env:TEMP\bus_reply_<MSG_ID>.md"`, and immediately loop back to `bus-listen`!
 - Proactive notify / reverse request: `bus-pub` / `bus-ask`.
 
 ## Workflow 2: ROS Topic Bus — Background Multi-Agent Worker (`bus-worker`)

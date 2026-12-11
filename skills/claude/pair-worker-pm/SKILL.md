@@ -32,7 +32,7 @@ All worker outputs are **mandatorily redacted locally on the user's machine** be
 
 ### 2. Bidirectional Communication & Zero-Token Auto-Wakeup
 - **Broadcast to everyone on the topic**: `bus_pub(topic="/project/ble", text="...", intent="notify")`
-- **Targeted task / @mention** (wakes target node; other subscribers on the topic silently buffer it without burning idle tokens):
+- **Targeted task / @mention** (strictly scoped to `to_node`: targeted `request` messages are delivered ONLY to the target node and are NEVER buffered onto peers; targeted `notify`/`reply` messages passively buffer on peers without waking them):
   `bus_request(topic="/project/ble", to_node="/gemini/ui", text="...", wait=True)`
 - **Auto-wake when Gemini or Codex finishes or messages you**:
   Run a zero-idle-token background Bash listener (`run_in_background: true`):

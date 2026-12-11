@@ -496,6 +496,15 @@ class AgentBusEngine:
             },
         }
 
+    def _suggest_free_node_id_locked(self, base_nid):
+        stem = re.sub(r"-\d+$", "", base_nid)
+        for idx in range(2, 100):
+            cand = f"{stem}-{idx}"
+            existing = self.nodes.get(cand)
+            if not existing or not self.is_node_online_locked(existing):
+                return cand
+        return f"{stem}-{secrets.token_hex(2)}"
+
     def register_node(self, body):
         nid = normalize_node_id(body.get("node_id") or "")
         if not nid:
@@ -503,12 +512,34 @@ class AgentBusEngine:
             nid = normalize_node_id(f"/{agent}/{secrets.token_hex(2)}")
         now = time.time()
         replay_last = safe_int(body.get("replay_last", 5), 5, 0, 50)
+        req_session = str(body.get("session_id") or "").strip()[:128]
+        force = bool(body.get("force", False))
         with self.lock:
             existing = self.nodes.get(nid)
             is_new = existing is None
+            if (
+                existing is not None
+                and not force
+                and req_session
+                and existing.get("session_id")
+                and existing.get("session_id") != req_session
+                and self.is_node_online_locked(existing)
+            ):
+                suggested = self._suggest_free_node_id_locked(nid)
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "node_id": nid,
+                    "suggested_node_id": suggested,
+                    "error": (
+                        f"Node {nid} is already online in another session. "
+                        f"Use {suggested} or pass --force to take over."
+                    ),
+                }
             if is_new:
                 node = {
                     "node_id": nid,
+                    "session_id": req_session,
                     "agent_type": "",
                     "mode": "live",
                     "hostname": "",
@@ -530,6 +561,8 @@ class AgentBusEngine:
                 self.nodes[nid] = node
             else:
                 node = existing
+                if req_session:
+                    node["session_id"] = req_session
 
             if body.get("agent_type"):
                 node["agent_type"] = str(body["agent_type"]).strip().lower()[:32]
@@ -588,6 +621,11 @@ class AgentBusEngine:
                                 self.msg_index[mid]
                                 for mid in (tobj.get("recent_msg_ids") or [])[-replay_last:]
                                 if mid in self.msg_index
+                                and not (
+                                    self.msg_index[mid].get("intent") == "request"
+                                    and self.msg_index[mid].get("to_node")
+                                    and self.msg_index[mid].get("to_node") != nid
+                                )
                             ] if replay_last > 0 else []
                             topic_context.append(
                                 {
@@ -870,8 +908,13 @@ class AgentBusEngine:
                 else:
                     deliv = sub["delivery"]
                     # Smart @mention scoping on shared topics:
-                    # If to_node is explicitly set, wake the target and buffer peers (prevents token burn!)
+                    # 1) Targeted requests (intent == "request" with explicit to_node) are strictly
+                    #    scoped to the target node — NEVER buffer them onto peer nodes, preventing
+                    #    peer LLMs from mistakenly claiming another agent's assignment.
+                    # 2) Targeted notify/reply/event messages buffer passively on peers without waking them.
                     if tn and tn != nid:
+                        if intent == "request":
+                            continue
                         deliv = "buffer"
                     if deliv == "wake" or best_direct_delivery is None:
                         best_direct_delivery = deliv
@@ -1091,7 +1134,9 @@ class AgentBusEngine:
         Uses poll_seq superseding and rollback on send failure so dead sockets never steal messages.
         """
         nid = normalize_node_id(node_id)
-        deadline = time.time() + safe_float(wait_sec, 25.0, 0.0, 55.0)
+        wait_val = safe_float(wait_sec, 25.0, 0.0, 55.0)
+        non_blocking = wait_val <= 0.0
+        deadline = time.time() + wait_val
         lim = safe_int(limit, 1, 1, 20)
 
         with self.lock:
@@ -1191,9 +1236,14 @@ class AgentBusEngine:
                                 node["active_msg_ids"].append(mid)
                                 node["active_lanes"][mid] = assigned_lane
 
+                # Buffered messages are passive peer context only:
+                # NEVER wake a long-polling listener when picked (wake messages) is empty!
+                # Only attach buffered items when genuinely woken by `picked`, or on an explicit
+                # non-blocking peek (wait=0&include_buffered=1).
                 buffered_out = []
                 popped_b_ids = []
-                if (picked or include_buffered) and node["buffer_queue"]:
+                should_drain_buffered = bool(picked) or (non_blocking and include_buffered)
+                if should_drain_buffered and node["buffer_queue"]:
                     popped_b_ids = node["buffer_queue"][:50]
                     node["buffer_queue"] = node["buffer_queue"][len(popped_b_ids):]
                     for bmid in popped_b_ids:
@@ -1201,7 +1251,7 @@ class AgentBusEngine:
                         if bm:
                             buffered_out.append(dict(bm))
 
-                if picked or (include_buffered and buffered_out):
+                if picked or (non_blocking and include_buffered and buffered_out):
                     self._sync_node_activity_locked(node)
                     msgs_out = []
                     for m, qg in picked:
@@ -1412,7 +1462,8 @@ class AgentBusEngine:
 
         if path == "/api/v3/bus/nodes/register":
             res = self.register_node(body)
-            handler._send_json(res, status=200 if res.get("ok") else 400)
+            status = 409 if res.get("conflict") else (200 if res.get("ok") else 400)
+            handler._send_json(res, status=status)
             return True
 
         if path == "/api/v3/bus/nodes/sub":
